@@ -5,7 +5,7 @@ namespace App\Services;
 use App\Exceptions\Auth\InvalidCredentialsException;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
-use Tymon\JWTAuth\Facades\JWTAuth;
+use Illuminate\Support\Facades\Hash;
 
 class AuthService
 {
@@ -31,51 +31,39 @@ class AuthService
             'birthdate' => $birthdate,
         ]);
 
-        Auth::login($user);
-        $token = JWTAuth::fromUser($user);
-
-        return $this->getAuthResponse($token, $user);
+        return $this->getAuthResponse($user);
     }
 
     public function login(string $email, string $password): array
     {
-        if (!$token = Auth::attempt(compact('email', 'password'))) {
+        $user = User::where('email', $email)->first();
+
+        if (!$user || !Hash::check($password, $user->password)) {
             throw new InvalidCredentialsException();
         }
 
-        return $this->getAuthResponse($token, Auth::user());
+        return $this->getAuthResponse($user);
     }
 
-    public function refresh(): array
-    {
-        $token = Auth::refresh();
-        return [
-            'token' => $token,
-            'token_type' => 'bearer',
-            'expires_in' => $this->expiresIn(),
-        ];
-    }
-
+    /** Revokes only the Sanctum token used for this request. */
     public function logout(): void
     {
-        Auth::logout();
+        $token = Auth::user()?->currentAccessToken();
+        if ($token && method_exists($token, 'delete')) {
+            $token->delete();
+        }
     }
 
-    /** Token lifetime in seconds (config/jwt.php ttl is in minutes). */
-    private function expiresIn(): ?int
-    {
-        $ttl = config('jwt.ttl');
-
-        return $ttl === null ? null : (int) $ttl * 60;
-    }
-
-    private function getAuthResponse(string $token, User $user): array
+    private function getAuthResponse(User $user): array
     {
         return [
             'user' => $user,
-            'token' => $token,
+            'token' => $user->createToken('api')->plainTextToken,
             'token_type' => 'bearer',
-            'expires_in' => $this->expiresIn(),
+            // Null unless SANCTUM_TOKEN_EXPIRATION is configured.
+            'expires_in' => config('sanctum.expiration')
+                ? (int) config('sanctum.expiration') * 60
+                : null,
         ];
     }
 }

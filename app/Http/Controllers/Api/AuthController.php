@@ -40,16 +40,6 @@ class AuthController extends Controller
         );
     }
 
-    /**
-     * Deliberately outside the auth:api middleware: an expired-but-refreshable
-     * token must still reach AuthService::refresh(). A missing/invalid token
-     * raises a JWT exception, rendered as 401 in bootstrap/app.php.
-     */
-    public function refresh(): JsonResponse
-    {
-        return $this->tokenResponse($this->authService->refresh());
-    }
-
     public function logout(): JsonResponse
     {
         $this->authService->logout();

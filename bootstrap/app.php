@@ -11,7 +11,6 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
-use Tymon\JWTAuth\Exceptions\JWTException;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -22,7 +21,7 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         // First in the api group, so it runs before auth:api and each
-        // request is authenticated from its own bearer token.
+        // request is authenticated from its own Sanctum bearer token.
         $middleware->api(prepend: [ForgetCachedJwtUser::class]);
 
         $middleware->alias([
@@ -45,16 +44,6 @@ return Application::configure(basePath: dirname(__DIR__))
                 return response()->json([
                     'message' => 'Unauthenticated.',
                     'error_code' => 'UNAUTHENTICATED',
-                ], 401);
-            }
-        });
-
-        // e.g. refreshing with a missing, invalid, or too-old token.
-        $exceptions->render(function (JWTException $e, Request $request) {
-            if ($request->is('api/*')) {
-                return response()->json([
-                    'message' => 'Token is invalid or has expired.',
-                    'error_code' => 'TOKEN_INVALID',
                 ], 401);
             }
         });

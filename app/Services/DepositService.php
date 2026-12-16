@@ -16,9 +16,9 @@ class DepositService
     public function makeDeposit(int $accountId, float $amount): Deposit
     {
         $depositor = Auth::user();
-        $account = Account::active()->findOrFail($accountId);
 
-        return DB::transaction(function () use ($account, $amount, $depositor) {
+        return DB::transaction(function () use ($accountId, $amount, $depositor) {
+            $account = Account::active()->lockForUpdate()->findOrFail($accountId);
             $todayDeposits = $account->deposits()
                 ->whereDate('created_at', today())
                 ->sum('amount');

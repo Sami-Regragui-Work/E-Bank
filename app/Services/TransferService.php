@@ -4,7 +4,7 @@ namespace App\Services;
 
 use App\Exceptions\Account\{DailyLimitExceededException, InsufficientBalanceException, MonthlyWithdrawalLimitException, GuardianRequiredException};
 use App\Exceptions\Transfer\SameAccountTransferException;
-use App\Models\{Account, Transfer, User};
+use App\Models\{Account, Beneficiary, Transfer, User};
 use App\Repositories\AccountUserRepository;
 use Illuminate\Support\Facades\{Auth, DB};
 
@@ -14,15 +14,46 @@ class TransferService
     {
         Auth::shouldUse('api');
     }
-    public function initiateTransfer(int $fromAccountId, int $receiverAccountId, float $amount): Transfer
+
+    /**
+     * Atomic transfer: both account rows are locked (in id order, to avoid
+     * deadlocks) inside one transaction, every balance/limit check runs
+     * against the locked rows, and debit + credit + record commit or roll
+     * back together.
+     */
+    public function initiateTransfer(int $fromAccountId, ?int $receiverAccountId, float $amount, ?int $beneficiaryId = null): Transfer
     {
         $sender = Auth::user();
-        $fromAccount = Account::forUser($sender)->active()->findOrFail($fromAccountId);
-        $this->validateTransfer($fromAccount, $receiverAccountId, $amount, $sender);
 
-        $receiverAccount = Account::active()->findOrFail($receiverAccountId);
+        if ($receiverAccountId === null) {
+            $beneficiary = Beneficiary::where('user_id', $sender->id)->findOrFail($beneficiaryId);
+            // A beneficiary whose RIB is not a local account cannot receive
+            // an internal transfer yet; surface that as a 404 on the account.
+            $receiverAccountId = Account::where('RIB', $beneficiary->rib)->firstOrFail()->id;
+        }
 
-        return DB::transaction(function () use ($fromAccount, $receiverAccount, $amount, $sender) {
+        if ($fromAccountId === $receiverAccountId) {
+            throw new SameAccountTransferException();
+        }
+
+        return DB::transaction(function () use ($fromAccountId, $receiverAccountId, $amount, $sender) {
+            $locked = Account::whereIn('id', [$fromAccountId, $receiverAccountId])
+                ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+
+            $fromAccount = $locked->get($fromAccountId);
+            $receiverAccount = $locked->get($receiverAccountId);
+
+            // Source must be an ACTIVE account of the sender, destination ACTIVE.
+            if (!$fromAccount || !$fromAccount->isActive()
+                || !$fromAccount->users()->where('user_id', $sender->id)->exists()) {
+                abort(404);
+            }
+            if (!$receiverAccount || !$receiverAccount->isActive()) {
+                abort(404);
+            }
+
+            $this->validateTransfer($fromAccount, $amount, $sender);
+
             $transfer = Transfer::create([
                 'sender_id' => $sender->id,
                 'sender_account_id' => $fromAccount->id,
@@ -31,18 +62,16 @@ class TransferService
                 'status' => Transfer::STATUS_PENDING,
             ]);
 
-            $this->completeTransfer($transfer);
+            $fromAccount->decrement('balance', $amount);
+            $receiverAccount->increment('balance', $amount);
+            $transfer->update(['status' => Transfer::STATUS_COMPLETED]);
 
             return $transfer->fresh(['senderAccount', 'receiverAccount']);
         });
     }
 
-    private function validateTransfer(Account $fromAccount, int $receiverAccountId, float $amount, User $sender): void
+    private function validateTransfer(Account $fromAccount, float $amount, User $sender): void
     {
-        if ($fromAccount->id === $receiverAccountId) {
-            throw new SameAccountTransferException();
-        }
-
         $todayTransfers = $fromAccount->outgoingTransfers()
             ->whereDate('created_at', today())
             ->where('status', Transfer::STATUS_COMPLETED)
@@ -72,12 +101,5 @@ class TransferService
         if ($monthlyLimit > 0 && $monthlyWithdrawals >= $monthlyLimit) {
             throw new MonthlyWithdrawalLimitException();
         }
-    }
-
-    private function completeTransfer(Transfer $transfer): void
-    {
-        $transfer->senderAccount->decrement('balance', (float) $transfer->amount);
-        $transfer->receiverAccount->increment('balance', (float) $transfer->amount);
-        $transfer->update(['status' => Transfer::STATUS_COMPLETED]);
     }
 }

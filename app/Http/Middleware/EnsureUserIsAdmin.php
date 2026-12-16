@@ -9,13 +9,13 @@ use Symfony\Component\HttpFoundation\Response;
 class EnsureUserIsAdmin
 {
     /**
-     * Only users flagged is_admin may pass. Runs after auth:api.
+     * Only users flagged is_admin may pass. Runs after auth:sanctum.
      *
      * @param  Closure(Request): (Response)  $next
      */
     public function handle(Request $request, Closure $next): Response
     {
-        $user = $request->user('api');
+        $user = $request->user();
 
         if ($user === null) {
             return response()->json([

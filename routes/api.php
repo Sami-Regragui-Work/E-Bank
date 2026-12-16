@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\AccountController;
 use App\Http\Controllers\Api\AdminAccountController;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\BeneficiaryController;
 use App\Http\Controllers\Api\ProfileController;
 use App\Http\Controllers\Api\TransactionController;
 use Illuminate\Support\Facades\Route;
@@ -13,18 +14,17 @@ use Illuminate\Support\Facades\Route;
 |--------------------------------------------------------------------------
 |
 | All routes are prefixed with /api (bootstrap/app.php). Protected routes
-| expect a JWT bearer token: Authorization: Bearer <token>.
+| expect a Laravel Sanctum personal access token:
+| Authorization: Bearer <token>
 |
 */
 
 Route::prefix('auth')->group(function () {
     Route::post('register', [AuthController::class, 'register']);
     Route::post('login', [AuthController::class, 'login']);
-    // Outside auth:api so an expired-but-refreshable token can be exchanged.
-    Route::post('refresh', [AuthController::class, 'refresh']);
 });
 
-Route::middleware('auth:api')->group(function () {
+Route::middleware('auth:sanctum')->group(function () {
     Route::post('auth/logout', [AuthController::class, 'logout']);
 
     Route::get('profile', [ProfileController::class, 'show']);
@@ -34,6 +34,10 @@ Route::middleware('auth:api')->group(function () {
     Route::get('accounts', [AccountController::class, 'index']);
     Route::post('accounts', [AccountController::class, 'store']);
     Route::get('accounts/{account}', [AccountController::class, 'show'])
+        ->whereNumber('account');
+    Route::get('accounts/{account}/balance', [AccountController::class, 'balance'])
+        ->whereNumber('account');
+    Route::get('accounts/{account}/history', [TransactionController::class, 'history'])
         ->whereNumber('account');
     Route::post('accounts/{account}/co-owners', [AccountController::class, 'addCoOwner']);
     Route::delete('accounts/{account}/co-owners/{user}', [AccountController::class, 'removeCoOwner'])
@@ -47,6 +51,8 @@ Route::middleware('auth:api')->group(function () {
     Route::post('accounts/{account}/withdrawals', [TransactionController::class, 'storeWithdrawal']);
     Route::get('accounts/{account}/transfers', [TransactionController::class, 'transfers']);
     Route::post('accounts/{account}/transfers', [TransactionController::class, 'storeTransfer']);
+
+    Route::apiResource('beneficiaries', BeneficiaryController::class);
 
     Route::middleware('admin')->prefix('admin')->group(function () {
         Route::get('accounts', [AdminAccountController::class, 'index']);

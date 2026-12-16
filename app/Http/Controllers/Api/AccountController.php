@@ -43,6 +43,19 @@ class AccountController extends Controller
         return new AccountResource($this->accountService->getAccount($account));
     }
 
+    /** Current balance of an account the authenticated user belongs to. */
+    public function balance(int $account): JsonResponse
+    {
+        $model = $this->accountService->getAccount($account);
+
+        return response()->json(['data' => [
+            'account_id' => $model->id,
+            'rib' => $model->RIB,
+            'balance' => $model->balance,
+            'status' => $model->status,
+        ]]);
+    }
+
     public function addCoOwner(StoreCoOwnerRequest $request, Account $account): JsonResponse
     {
         $membership = $this->accountService->addCoOwner($account, (int) $request->validated('user_id'));

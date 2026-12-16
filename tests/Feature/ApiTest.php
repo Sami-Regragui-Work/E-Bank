@@ -16,7 +16,6 @@ class ApiTest extends TestCase
     {
         parent::setUp();
 
-        config(['jwt.secret' => 'test-only-jwt-secret-for-phpunit']);
         $this->seed(DatabaseSeeder::class);
     }
 
@@ -79,14 +78,72 @@ class ApiTest extends TestCase
             ->getJson('/api/profile')->assertUnauthorized();
     }
 
-    public function test_refresh_exchanges_token(): void
+    public function test_logout_revokes_only_the_current_sanctum_token(): void
     {
         [, $token] = $this->registerUser();
+        $second = $this->postJson('/api/auth/login', [
+            'email' => 'sami@example.com', 'password' => 'password123',
+        ])->assertOk()->json('data.token');
 
-        $this->withHeaders($this->auth($token))->postJson('/api/auth/refresh')
-            ->assertOk()->assertJsonStructure(['data' => ['token', 'token_type']]);
+        $this->withHeaders($this->auth($token))->postJson('/api/auth/logout')->assertOk();
+        $this->withHeaders($this->auth($token))->getJson('/api/profile')->assertUnauthorized();
+        // The other session's token is untouched.
+        $this->withHeaders($this->auth($second))->getJson('/api/profile')->assertOk();
+    }
 
-        $this->postJson('/api/auth/refresh')->assertUnauthorized();
+    public function test_beneficiaries_balance_history_and_insufficient_funds(): void
+    {
+        [, $token] = $this->registerUser();
+        [, $otherToken] = $this->registerUser([
+            'username' => 'other2', 'email' => 'other2@example.com',
+        ]);
+        $source = $this->createAccount($token);
+        $destination = $this->createAccount($token, ['type' => 'SAVINGS']);
+
+        $beneficiary = $this->withHeaders($this->auth($token))->postJson('/api/beneficiaries', [
+            'name' => 'Savings', 'rib' => $destination['rib'],
+        ])->assertCreated()->json('data');
+
+        // Duplicate RIB for the same user, and another user's beneficiary.
+        $this->withHeaders($this->auth($token))->postJson('/api/beneficiaries', [
+            'name' => 'Again', 'rib' => $destination['rib'],
+        ])->assertUnprocessable();
+        $this->withHeaders($this->auth($otherToken))
+            ->getJson("/api/beneficiaries/{$beneficiary['id']}")->assertNotFound();
+
+        $this->withHeaders($this->auth($token))
+            ->postJson("/api/accounts/{$source['id']}/deposits", ['amount' => 400])
+            ->assertCreated();
+
+        // Transfer through the saved beneficiary.
+        $this->withHeaders($this->auth($token))
+            ->postJson("/api/accounts/{$source['id']}/transfers", [
+                'beneficiary_id' => $beneficiary['id'], 'amount' => 150,
+            ])->assertCreated()->assertJsonPath('data.receiver_account_id', $destination['id']);
+
+        // Insufficient balance: rejected and nothing moves.
+        $this->withHeaders($this->auth($token))
+            ->postJson("/api/accounts/{$source['id']}/transfers", [
+                'receiver_account_id' => $destination['id'], 'amount' => 6000,
+            ])->assertUnprocessable();
+
+        $this->withHeaders($this->auth($token))
+            ->getJson("/api/accounts/{$source['id']}/balance")
+            ->assertOk()->assertJsonPath('data.balance', '250.00');
+
+        $history = $this->withHeaders($this->auth($token))
+            ->getJson("/api/accounts/{$source['id']}/history")
+            ->assertOk()->json('data');
+        $this->assertCount(2, $history);
+        $this->assertSame('TRANSFER', $history[0]['type']);
+        $this->assertSame('DEPOSIT', $history[1]['type']);
+
+        $this->withHeaders($this->auth($token))
+            ->putJson("/api/beneficiaries/{$beneficiary['id']}", [
+                'name' => 'My savings', 'rib' => $destination['rib'],
+            ])->assertOk()->assertJsonPath('data.name', 'My savings');
+        $this->withHeaders($this->auth($token))
+            ->deleteJson("/api/beneficiaries/{$beneficiary['id']}")->assertOk();
     }
 
     public function test_deposit_withdrawal_and_transfer_flow(): void

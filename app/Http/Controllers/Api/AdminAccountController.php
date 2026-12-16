@@ -10,7 +10,7 @@ use App\Models\Account;
 use App\Services\AdminService;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 
-/** All actions sit behind the auth:api + admin middleware (routes/api.php). */
+/** All actions sit behind the auth:sanctum + admin middleware (routes/api.php). */
 class AdminAccountController extends Controller
 {
     public function __construct(private AdminService $adminService)

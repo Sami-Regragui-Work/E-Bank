@@ -1,6 +1,6 @@
 # 🏦 E-Bank
 
-A Laravel 12 JSON API that models bank accounts and account operations: JWT authentication, current / savings / minor account types, co-owners and guardians, deposits, withdrawals, transfers between accounts, and admin block / unblock / close operations, all guarded by daily and monthly limits, overdraft rules, and typed domain exceptions.
+A Laravel 12 JSON API that models bank accounts and account operations: Laravel Sanctum authentication, current / savings / minor account types, co-owners and guardians, deposits, withdrawals, transfers between accounts, and admin block / unblock / close operations, all guarded by daily and monthly limits, overdraft rules, and typed domain exceptions.
 
 Business logic lives in the **service layer** (`app/Services/`); thin API controllers, form requests, and API resources in `app/Http/` expose it over HTTP under `/api`.
 
@@ -30,7 +30,7 @@ E-Bank is built around three account types — **CURRENT**, **SAVINGS**, and **M
 
 **Main objectives implemented:**
 
--   Register and authenticate users with JWT bearer tokens (`tymon/jwt-auth`), including refresh and logout (blacklist).
+-   Register and authenticate users with Laravel Sanctum personal access tokens; logout revokes the token used for the request.
 -   Create accounts with a generated 24-character RIB and type-based default limits.
 -   Move money with deposits, withdrawals, and account-to-account transfers inside database transactions, enforcing daily limits, monthly limits, overdraft limits, and guardian rules for minor accounts.
 -   Let owners consent to account closure, convert a minor account to `CURRENT` once the minor is 18+ with guardian consent, and let admins block, unblock, and close accounts.
@@ -42,11 +42,11 @@ E-Bank is built around three account types — **CURRENT**, **SAVINGS**, and **M
 
 **1. Authentication & User Profile (`AuthService`, `UserService`)**
 
--   Register with username, first/last name, email, password (hashed via Eloquent cast), and birthdate; returns the user plus a JWT bearer token (`201`).
--   Login by email/password, token refresh (works with an expired-but-refreshable token), and logout through the `api` guard (JWT driver, HS256, 60-minute default TTL from `config/jwt.php`); responses include `expires_in` in seconds.
+-   Register with username, first/last name, email, password (hashed via Eloquent cast), and birthdate; returns the user plus a Sanctum bearer token (`201`).
+-   Login by email/password issues a new Sanctum token per session; logout deletes only the current token, so other sessions stay signed in. Tokens do not expire unless `SANCTUM_TOKEN_EXPIRATION` (minutes) is set; responses include `expires_in` in seconds or `null`.
 -   Invalid credentials raise `InvalidCredentialsException` (`INVALID_CREDENTIALS`, 401).
 -   Read the authenticated profile, update first/last name and birthdate (omitting birthdate keeps the stored one), and change password after verifying the current one.
--   `User` implements `JWTSubject`, hides password/remember token on serialization, and exposes `age()` / `isMinor()` helpers (minor = under 18).
+-   `User` uses Sanctum's `HasApiTokens`, hides password/remember token on serialization, and exposes `age()` / `isMinor()` helpers (minor = under 18).
 
 **2. Account Creation & Ownership (`AccountService`)**
 
@@ -62,7 +62,7 @@ E-Bank is built around three account types — **CURRENT**, **SAVINGS**, and **M
 
 -   Any authenticated user may deposit into an `ACTIVE` account; the deposit row records sender, account, amount, and `is_interest = false`.
 -   Enforces the account's daily transaction limit against the sum of today's deposits.
--   Balance increment and deposit record happen in one database transaction.
+-   Balance increment and deposit record happen in one database transaction with the account row locked (`lockForUpdate`).
 
 **4. Withdrawals (`WithdrawalService`)**
 
@@ -76,21 +76,27 @@ E-Bank is built around three account types — **CURRENT**, **SAVINGS**, and **M
 
 -   Transfer between two `ACTIVE` accounts; the sender must belong to the source account, and source and destination must differ (`SameAccountTransferException`, 422).
 -   Same guardian, monthly-limit, and overdraft checks as withdrawals (monthly limit counts completed outgoing transfers; the transfer daily limit counts today's completed outgoing transfers).
--   The transfer is created as `PENDING`, then completed in the same transaction: source decremented, destination incremented, status set to `COMPLETED` (`FAILED` exists as a status constant but no code sets it).
+-   Both account rows are locked in id order inside one transaction and all checks re-run against the locked rows; the transfer is created as `PENDING`, then completed in that transaction: source decremented, destination incremented, status set to `COMPLETED` (`FAILED` exists as a status constant but no code sets it).
 
-**6. Admin Operations (`AdminService`, `admin` middleware)**
+**6. Beneficiaries (`BeneficiaryController`)**
+
+-   Full CRUD over your own saved beneficiaries (`name`, `rib` unique per user, optional `bank_name`); another user's beneficiary returns `404`, never `403`, so existence is not leaked.
+-   A transfer may name `beneficiary_id` instead of `receiver_account_id` (exactly one of the two); the beneficiary is resolved to a local account by RIB, and a beneficiary with no local account returns `404`.
+-   `GET /accounts/{id}/balance` returns the current balance, and `GET /accounts/{id}/history` merges deposits, withdrawals, and incoming/outgoing transfers newest-first with signed amounts (credit positive, debit negative).
+
+**7. Admin Operations (`AdminService`, `admin` middleware)**
 
 -   Admin endpoints require an authenticated user with `is_admin = true` (there is no endpoint to grant it; set it in the database/Tinker — see [Getting Started](#getting-started)).
 -   List all accounts; block an `ACTIVE` account with a reason (status `BLOCKED`, a `blocked_accounts` row records admin, reason, `blocked_at`, `fee_failed = false`); unblock a `BLOCKED` account (status `ACTIVE`, blocked record deleted).
 -   Close an account only when it is not already closed, the balance is exactly zero (`NonZeroBalanceException`, 422), and every owner has consented (`PendingClosureConsentException`, 422); status becomes `CLOSED`.
 
-**7. Typed Domain Exceptions (`app/Exceptions/`)**
+**8. Typed Domain Exceptions (`app/Exceptions/`)**
 
 -   A base `AppException` carrying a message, a stable string error code, and an HTTP status, rendered for `/api/*` as `{"message": ..., "error_code": ...}` (see `bootstrap/app.php`, which also renders unauthenticated, invalid-token, and not-found errors in the same shape).
 -   16 specific exceptions grouped under `Account/`, `Auth/`, and `Transfer/` — e.g. `DAILY_LIMIT_EXCEEDED` (422), `INSUFFICIENT_BALANCE` (422), `UNAUTHORIZED_ACCESS` (403), `ACCOUNT_NOT_ACTIVE` (403), `GUARDIAN_REQUIRED` (403).
 -   Three are defined but not thrown anywhere yet: `AccountBlockedException`, `MaxWithdrawalsExceededException`, `OverdraftExceededException`.
 
-**8. Reference Data & Invitations Model**
+**9. Reference Data & Invitations Model**
 
 -   Seeders create the three roles (`OWNER`, `GUARDIAN`, `MINOR`) and three account types with their financial parameters (see the table in [Architecture & Data Model](#architecture--data-model)); `config/roles.php` and `config/types.php` also record their expected IDs and defaults.
 -   An `Invitation` model and table exist (sender, account, email, unique token auto-generated as a 60-character random string on creation), but no service or route uses invitations yet.
@@ -105,7 +111,7 @@ Exact versions are taken from `composer.json` and `package.json` (caret ranges a
 
 -   **PHP** `^8.2`
 -   **Laravel Framework** `^12.0`
--   **tymon/jwt-auth** `^2.3` — JWT authentication for the `api` guard
+-   **laravel/sanctum** `^4.0` — personal access token authentication (`auth:sanctum`)
 -   **Laravel Tinker** `^2.10.1` — REPL for inspecting models/data
 
 **Frontend build tooling (npm, devDependencies only)**
@@ -132,19 +138,19 @@ The only web page is Laravel's default welcome view at `GET /`; the banking func
 ### Layers
 
 ```
-routes/api.php          24 JSON endpoints under /api (see API Reference)
+routes/api.php          30 JSON endpoints under /api (see API Reference)
 routes/web.php          GET / (default Laravel welcome Blade view)
                         + GET /up health endpoint (bootstrap/app.php)
         │
 app/Http/Controllers/Api/  Auth, Profile, Account, Transaction,
-                        AdminAccount controllers (thin; call services)
+                        Beneficiary, AdminAccount controllers (thin; call services)
 app/Http/Requests/      Validation (register/login/profile/password,
-                        account, co-owner, amount, transfer, block)
+                        account, co-owner, amount, transfer, beneficiary, block)
 app/Http/Resources/     JSON shapes (User, Account, AccountUser,
-                        Deposit, Withdrawal, Transfer, BlockedAccount)
+                        Deposit, Withdrawal, Transfer, Beneficiary, BlockedAccount)
 app/Http/Middleware/    ForgetCachedJwtUser (prepended to the api group;
-                        clears cached JWT guard/token so each request
-                        authenticates from its own bearer token),
+                        clears cached guards so each request authenticates
+                        from its own Sanctum bearer token),
                         EnsureUserIsAdmin (alias: admin)
         │
 app/Services/           All business logic:
@@ -160,11 +166,11 @@ app/Models/             Eloquent models + relations, casts, scopes,
         │
 database/migrations/    Schema; database/seeders/ roles + account types
 app/Exceptions/         AppException base + 16 typed domain exceptions
-config/                 auth.php (web session + api JWT guards),
-                        jwt.php, roles.php, types.php + Laravel defaults
+config/                 auth.php (web session + api Sanctum guards),
+                        sanctum.php, cors.php, roles.php, types.php + defaults
 ```
 
-Services that need the current user call `Auth::shouldUse('api')`, so they expect a JWT-authenticated user. Money-moving operations wrap their writes in `DB::transaction(...)`. Domain, authentication, token, and not-found errors on `/api/*` are rendered as `{"message", "error_code"}` JSON in `bootstrap/app.php`; validation errors use Laravel's default `422` shape (`message` + `errors`).
+Services that need the current user call `Auth::shouldUse('api')` (the `api` guard uses the Sanctum driver). Money-moving operations run in `DB::transaction(...)` with `lockForUpdate()` on the account row(s) — transfers lock both accounts in id order — and re-check balance/limits against the locked rows, so concurrent operations cannot both pass a balance check. Domain, authentication, and not-found errors on `/api/*` are rendered as `{"message", "error_code"}` JSON in `bootstrap/app.php`; validation errors use Laravel's default `422` shape (`message` + `errors`).
 
 ### Seeded account types (`TypeSeeder`)
 
@@ -180,7 +186,7 @@ Monthly fee and interest rate are stored on the type, but no code charges fees o
 
 | Model            | Table              | Key fields                                                                 | Relations                                                                 |
 | ---------------- | ------------------ | -------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `User`           | `users`            | `username` (unique), `first_name`, `last_name`, `email` (unique), `password`, `birthdate`, `is_admin` | belongsToMany `Account` via `account_users`; hasMany transfers/deposits/withdrawals/invitations sent; hasMany `BlockedAccount` as admin |
+| `User`           | `users`            | `username` (unique), `first_name`, `last_name`, `email` (unique), `password`, `birthdate`, `is_admin` | belongsToMany `Account` via `account_users`; hasMany beneficiaries, transfers/deposits/withdrawals/invitations sent; hasMany `BlockedAccount` as admin |
 | `Account`        | `accounts`         | `RIB` (unique, 24 chars), `balance`, `daily_transaction_limit`, `monthly_withdrawal_limit`, `status` (`ACTIVE`/`BLOCKED`/`CLOSED`), `type_id` | belongsTo `Type`; belongsToMany `User`; hasOne `BlockedAccount`; hasMany deposits, withdrawals, invitations, incoming/outgoing transfers |
 | `Type`           | `types`            | `name` (unique), `overdraft_limit`, `monthly_fee`, `interest_rate`, `default_daily_transaction_limit`, `default_monthly_withdrawal_limit` | hasMany `Account` |
 | `Role`           | `roles`            | `name` (unique): `OWNER` / `GUARDIAN` / `MINOR`                            | hasMany `AccountUser` |
@@ -189,6 +195,7 @@ Monthly fee and interest rate are stored on the type, but no code charges fees o
 | `Transfer`       | `transfers`        | `sender_id`, `sender_account_id`, `receiver_account_id`, `amount`, `status` (`PENDING`/`COMPLETED`/`FAILED`), `created_at` | belongsTo sender `User`, sender/receiver `Account` |
 | `Deposit`        | `deposits`         | `sender_id` (nullable), `account_id`, `amount`, `is_interest`, `created_at` | belongsTo sender `User`, `Account` |
 | `Withdrawal`     | `withdrawals`      | `user_id` (nullable), `account_id`, `amount`, `is_fee`, `created_at`       | belongsTo `User`, `Account` |
+| `Beneficiary` | `beneficiaries` | `user_id`, `name`, `rib` (unique per user), `bank_name` | belongsTo `User`; transfers resolve it to a local `Account` by RIB |
 | `Invitation`     | `invitations`      | `sender_id`, `account_id`, `email`, `token` (unique), `created_at`         | belongsTo sender `User`, `Account` |
 
 Laravel's default tables are also migrated: `password_reset_tokens`, `sessions`, `cache` / `cache_locks`, `jobs` / `job_batches` / `failed_jobs` (`.env.example` uses the `database` driver for session, cache, and queue). Foreign keys mostly use `restrictOnDelete`; the pivot and invitation rows cascade on delete.
@@ -207,12 +214,12 @@ Laravel's default tables are also migrated: `password_reset_tokens`, `sessions`,
 │   │   └── AppException.php    # Base: message + error code + HTTP status
 │   ├── Http/
 │   │   ├── Controllers/Api/    # Auth, Profile, Account, Transaction,
-│   │   │                       # AdminAccount controllers
+│   │   │                       # Beneficiary, AdminAccount controllers
 │   │   ├── Middleware/         # ForgetCachedJwtUser (api group), EnsureUserIsAdmin (admin)
 │   │   ├── Requests/           # Form-request validation
 │   │   └── Resources/          # JSON response shapes
 │   ├── Models/                 # User, Account, Type, Role, AccountUser (pivot),
-│   │                           # BlockedAccount, Transfer, Deposit, Withdrawal, Invitation
+│   │                           # BlockedAccount, Transfer, Deposit, Withdrawal, Beneficiary, Invitation
 │   ├── Providers/
 │   │   └── AppServiceProvider.php
 │   ├── Repositories/
@@ -223,13 +230,14 @@ Laravel's default tables are also migrated: `password_reset_tokens`, `sessions`,
 │   ├── app.php                 # Routing (web + api + console + /up), admin
 │   │                           # middleware alias, JSON exception rendering
 │   └── providers.php
-├── config/                     # Laravel defaults + auth.php (JWT api guard),
-│                               # jwt.php, roles.php, types.php
+├── config/                     # Laravel defaults + auth.php (Sanctum api guard),
+│                               # sanctum.php, cors.php, roles.php, types.php
 ├── database/
 │   ├── factories/UserFactory.php
 │   ├── migrations/             # users/cache/jobs defaults + types, accounts, roles,
 │   │                           # account_users, blocked_accounts, transfers,
-│   │                           # deposits, withdrawals, invitations
+│   │                           # deposits, withdrawals, invitations,
+│   │                           # personal_access_tokens, beneficiaries
 │   └── seeders/                # DatabaseSeeder → RoleSeeder + TypeSeeder
 ├── public/                     # index.php front controller, favicon, robots.txt
 ├── resources/
@@ -245,8 +253,9 @@ Laravel's default tables are also migrated: `password_reset_tokens`, `sessions`,
 │   ├── Feature/ApiTest.php     # API flows: auth, operations, minor, admin
 │   ├── Feature/ExampleTest.php # GET / returns 200
 │   └── Unit/ExampleTest.php    # assertTrue(true)
-├── .env.example                # Environment template (SQLite default, JWT_SECRET placeholder)
-├── composer.json               # PHP ^8.2, Laravel ^12.0, tymon/jwt-auth ^2.3
+├── docs/                       # openapi.yaml + E-Bank.postman_collection.json
+├── .env.example                # Environment template (SQLite default, FRONTEND_URL)
+├── composer.json               # PHP ^8.2, Laravel ^12.0, laravel/sanctum ^4.0
 ├── package.json                # Vite 7 + Tailwind 4 build scripts
 ├── phpunit.xml                 # SQLite :memory: test database
 └── vite.config.js
@@ -282,6 +291,8 @@ git clone https://github.com/Sami-Regragui-Work/E-Bank.git
 cd E-Bank
 composer install
 ```
+
+> Note: `composer.json` requires `laravel/sanctum`; if your checkout's `composer.lock` predates that requirement, run `composer update laravel/sanctum` once to regenerate the lock file before installing.
 
 ### 2. Create the environment file
 
@@ -335,14 +346,13 @@ DB_PASSWORD=<your-mysql-password>
 
 Leave the other defaults as they are for local development: `SESSION_DRIVER=database`, `CACHE_STORE=database`, `QUEUE_CONNECTION=database`, `MAIL_MAILER=log`. Their tables are created by the migrations in step 5, so no extra services are needed. No job, mail, or broadcasting code exists in `app/` yet, so no queue worker or mail server is required to run the app.
 
-### 4. Generate the application key and the JWT secret
+### 4. Generate the application key
 
 ```bash
 php artisan key:generate
-php artisan jwt:secret
 ```
 
-`key:generate` fills `APP_KEY` in `.env`. `jwt:secret` fills `JWT_SECRET` (present as an empty placeholder in `.env.example`), which `config/jwt.php` needs to sign tokens — this step is mandatory before auth can issue tokens.
+`key:generate` fills `APP_KEY` in `.env`. Sanctum tokens need no extra secret: they are stored hashed in `personal_access_tokens` (created by the migrations in step 5). Optionally set `SANCTUM_TOKEN_EXPIRATION` (minutes) and `FRONTEND_URL` (comma-separated browser origins allowed by `config/cors.php`, default includes the AlMadar UI on `http://localhost:5173`).
 
 ### 5. Run migrations and seeders
 
@@ -389,13 +399,13 @@ Then open:
 
 To use another port: `php artisan serve --port=8001` (and update `APP_URL` to match).
 
-> **Shortcut note:** `composer.json` defines a `setup` script (`composer setup`) that installs dependencies, copies `.env`, generates the app key, migrates, and builds assets — but it does **not** run `jwt:secret` or the seeders, so the manual steps above are the complete path. A `composer dev` script also exists; it runs the web server, queue listener, Pail log tail, and Vite together via Concurrently.
+> **Shortcut note:** `composer.json` defines a `setup` script (`composer setup`) that installs dependencies, copies `.env`, generates the app key, migrates, and builds assets — but it does **not** run the seeders, so the manual steps above are the complete path. A `composer dev` script also exists; it runs the web server, queue listener, Pail log tail, and Vite together via Concurrently.
 
 ---
 
 ## <div id="api-reference">🔌 API Reference</div>
 
-Base URL: `http://127.0.0.1:8000/api`. Send and accept JSON. Protected endpoints need the header `Authorization: Bearer <token>` with a token from register/login/refresh. Successful responses wrap the payload in `data` (except the two `message`-only responses). Money fields are decimal strings (e.g. `"1000.00"`).
+Base URL: `http://127.0.0.1:8000/api`. Send and accept JSON. Protected endpoints need the header `Authorization: Bearer <token>` with a Sanctum token from register/login. Full machine-readable documentation: [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.0) and [`docs/E-Bank.postman_collection.json`](docs/E-Bank.postman_collection.json) (import into Postman, set `base_url` and `token`). Successful responses wrap the payload in `data` (except the two `message`-only responses). Money fields are decimal strings (e.g. `"1000.00"`).
 
 ### Endpoints
 
@@ -403,7 +413,6 @@ Base URL: `http://127.0.0.1:8000/api`. Send and accept JSON. Protected endpoints
 | ------ | ---- | ---- | ------------ | ------- |
 | `POST` | `/auth/register` | — | `username`, `first_name`, `last_name`, `email`, `password` (min 8), `birthdate` (`YYYY-MM-DD`) | `201` user + token |
 | `POST` | `/auth/login` | — | `email`, `password` | `200` user + token |
-| `POST` | `/auth/refresh` | bearer (may be expired, within refresh TTL) | — | `200` new token |
 | `POST` | `/auth/logout` | bearer | — | `200` message |
 | `GET` | `/profile` | bearer | — | `200` user |
 | `PUT`/`PATCH` | `/profile` | bearer | `first_name`, `last_name`, optional `birthdate` | `200` user |
@@ -411,6 +420,8 @@ Base URL: `http://127.0.0.1:8000/api`. Send and accept JSON. Protected endpoints
 | `GET` | `/accounts` | bearer | Accounts you belong to, with type | `200` list |
 | `POST` | `/accounts` | bearer | `type` (`CURRENT`/`SAVINGS`/`MINOR`); `guardian_id` required for `MINOR`, optional `minor_user_id` | `201` account + members |
 | `GET` | `/accounts/{id}` | bearer, member | Non-members get `404` | `200` account + members |
+| `GET` | `/accounts/{id}/balance` | bearer, member | — | `200` balance |
+| `GET` | `/accounts/{id}/history` | bearer, member | Deposits + withdrawals + transfers merged, signed amounts, newest first | `200` list |
 | `POST` | `/accounts/{id}/co-owners` | bearer, owner | `user_id` | `201` membership |
 | `DELETE` | `/accounts/{id}/co-owners/{userId}` | bearer, owner | Target must be an owner; last owner cannot be removed | `200` account |
 | `POST` | `/accounts/{id}/convert-minor` | bearer, owner/guardian | Minor must be 18+, guardian consent set | `200` account |
@@ -420,7 +431,12 @@ Base URL: `http://127.0.0.1:8000/api`. Send and accept JSON. Protected endpoints
 | `GET` | `/accounts/{id}/withdrawals` | bearer, member | Newest first | `200` list |
 | `POST` | `/accounts/{id}/withdrawals` | bearer, member | `amount` > 0; minor accounts: guardian only | `201` withdrawal + account |
 | `GET` | `/accounts/{id}/transfers` | bearer, member | Incoming + outgoing, newest first | `200` list |
-| `POST` | `/accounts/{id}/transfers` | bearer, member | `receiver_account_id`, `amount` > 0 | `201` transfer + both accounts |
+| `POST` | `/accounts/{id}/transfers` | bearer, member | Exactly one of `receiver_account_id` / `beneficiary_id`, `amount` > 0; atomic debit+credit | `201` transfer + both accounts |
+| `GET` | `/beneficiaries` | bearer | Your saved beneficiaries | `200` list |
+| `POST` | `/beneficiaries` | bearer | `name`, `rib` (unique per user), optional `bank_name` | `201` beneficiary |
+| `GET` | `/beneficiaries/{id}` | bearer, owner | Other users' beneficiaries get `404` | `200` beneficiary |
+| `PUT`/`PATCH` | `/beneficiaries/{id}` | bearer, owner | `name`, `rib`, optional `bank_name` | `200` beneficiary |
+| `DELETE` | `/beneficiaries/{id}` | bearer, owner | — | `200` message |
 | `GET` | `/admin/accounts` | bearer, admin | All accounts, with type | `200` list |
 | `POST` | `/admin/accounts/{id}/block` | bearer, admin | `reason` | `200` blocked record + account |
 | `POST` | `/admin/accounts/{id}/unblock` | bearer, admin | — | `200` account |
@@ -451,7 +467,7 @@ curl -s -X POST http://127.0.0.1:8000/api/accounts/1/deposits \
 
 ### Errors
 
-Domain/auth errors return `{"message": "...", "error_code": "..."}` — for example `401 INVALID_CREDENTIALS`, `401 UNAUTHENTICATED`, `401 TOKEN_INVALID`, `403 UNAUTHORIZED_ACCESS`, `403 GUARDIAN_REQUIRED`, `404 NOT_FOUND` (including operations on a blocked/closed account, which is not `ACTIVE`), and `422` codes such as `DAILY_LIMIT_EXCEEDED`, `INSUFFICIENT_BALANCE`, `MONTHLY_WITHDRAWAL_LIMIT_REACHED`, `SAME_ACCOUNT_TRANSFER`, `MINOR_CANNOT_CREATE`, `NON_ZERO_BALANCE`, `PENDING_CLOSURE_CONSENT`. Validation failures return Laravel's `422` shape: `{"message": "...", "errors": {"field": ["..."]}}`.
+Domain/auth errors return `{"message": "...", "error_code": "..."}` — for example `401 INVALID_CREDENTIALS`, `401 UNAUTHENTICATED`, `403 UNAUTHORIZED_ACCESS`, `403 GUARDIAN_REQUIRED`, `404 NOT_FOUND` (including operations on a blocked/closed account, which is not `ACTIVE`), and `422` codes such as `DAILY_LIMIT_EXCEEDED`, `INSUFFICIENT_BALANCE`, `MONTHLY_WITHDRAWAL_LIMIT_REACHED`, `SAME_ACCOUNT_TRANSFER`, `MINOR_CANNOT_CREATE`, `NON_ZERO_BALANCE`, `PENDING_CLOSURE_CONSENT`. Validation failures return Laravel's `422` shape: `{"message": "...", "errors": {"field": ["..."]}}`.
 
 ---
 
@@ -481,7 +497,7 @@ After [Getting Started](#getting-started), confirm the install end to end:
     php artisan route:list --path=api
     ```
 
-    Expect the 24 `/api/...` routes from the [API Reference](#api-reference).
+    Expect the 30 `/api/...` routes from the [API Reference](#api-reference).
 
 4.  **Server responds** (with `php artisan serve` running):
 
@@ -505,7 +521,7 @@ php artisan test
 
 Equivalent alternatives: `vendor/bin/phpunit`, or `composer test` (clears config cache, then runs `php artisan test`).
 
-`phpunit.xml` runs tests against an in-memory SQLite database (`DB_CONNECTION=sqlite`, `DB_DATABASE=:memory:`), so tests never touch your development database. `tests/Feature/ApiTest.php` seeds roles/types, sets a test-only JWT secret, and covers register/login/logout/refresh, deposit/withdrawal/transfer, co-owner authorization, minor-account guardian rules and conversion, and admin block/unblock/close. Laravel's two example tests are also present.
+`phpunit.xml` runs tests against an in-memory SQLite database (`DB_CONNECTION=sqlite`, `DB_DATABASE=:memory:`), so tests never touch your development database. `tests/Feature/ApiTest.php` seeds roles/types and covers register/login/logout (Sanctum token revocation), beneficiaries CRUD + transfer by beneficiary, balance/history, insufficient-funds rejection, deposit/withdrawal/transfer, co-owner authorization, minor-account guardian rules and conversion, and admin block/unblock/close. Laravel's two example tests are also present.
 
 ---
 
@@ -513,13 +529,14 @@ Equivalent alternatives: `vendor/bin/phpunit`, or `composer test` (clears config
 
 Factual notes from reading the code, so nobody is surprised:
 
--   **No banking UI.** The API is complete for the service layer, but the only web page is Laravel's default welcome view.
+-   **Banking UI is a separate repo.** The only web page here is Laravel's default welcome view; the AlMadar Bank client interface (`e-banking-ui`) consumes this API. CORS allows `http://localhost:5173` / `:8080` by default (`FRONTEND_URL` adds origins).
 -   **Invitations are model-only.** Table, model, and token generation exist; nothing sends, accepts, or expires invitations, and there is no invitation endpoint.
 -   **Fees and interest are not processed.** Type parameters and `is_fee` / `is_interest` flags exist, but no scheduled job or service charges monthly fees or pays interest. There are no console commands beyond Laravel's default `inspire`.
 -   **No password reset or email verification endpoints**, although the default tables/columns exist. Admin rights can only be granted directly in the database (see Getting Started).
 -   **Deposits are open:** any authenticated user may deposit into any `ACTIVE` account (existing domain rule). Withdrawals/transfers require membership, co-owner management requires ownership, and admin endpoints require `is_admin`.
 -   **Daily-limit accounting differs by operation** (existing rules): deposits count today's deposits, withdrawals count today's withdrawals + outgoing transfers, transfers count today's outgoing transfers.
 -   **Money math uses PHP floats** in the services over `decimal(12,2)` columns; amounts are validated as positive numbers, but there is no integer-cents/BCMath arithmetic.
+-   **Bonus items not implemented:** notifications, account statements (PDF/email), transfer fees, and scheduled interest/fee processing were not added; the already-present limits, blocking, co-owners, and minor/guardian rules are kept as they were.
 -   **Lists are not paginated** (`/accounts`, transaction histories, `/admin/accounts` return everything).
 -   **No seeded user.** Seeders create only roles and account types; register through `POST /api/auth/register`.
 
@@ -528,8 +545,8 @@ Factual notes from reading the code, so nobody is surprised:
 ## <div id="troubleshooting">🛠 Troubleshooting</div>
 
 -   **`No application encryption key has been specified`** — you skipped step 4: run `php artisan key:generate`.
--   **JWT errors such as `Secret is not set` when issuing tokens** — run `php artisan jwt:secret`; `.env.example` only contains an empty `JWT_SECRET=` placeholder.
--   **`401 TOKEN_INVALID` on refresh** — the token is missing, malformed, blacklisted (logged out), or older than the refresh TTL (default 2 weeks); log in again.
+-   **`401 UNAUTHENTICATED` with a token you just received** — check the `Authorization: Bearer <token>` header and that migrations ran (`personal_access_tokens` table); a token revoked by logout or past `SANCTUM_TOKEN_EXPIRATION` must be replaced by logging in again.
+-   **Browser client blocked by CORS** — add its origin to `FRONTEND_URL` in `.env` (comma-separated) and clear config cache (`php artisan config:clear`).
 -   **`Database file at path [...] does not exist`** (SQLite) — create it with `touch database/database.sqlite`, then re-run `php artisan migrate --seed`.
 -   **`could not find driver`** — install/enable the PHP PDO extension for your database (`pdo_sqlite` or `pdo_mysql`) and restart the server.
 -   **MySQL `Access denied` / `Unknown database`** — check `DB_USERNAME` / `DB_PASSWORD` in `.env` and that you created the database (`CREATE DATABASE e_bank ...`) before migrating.
@@ -554,5 +571,5 @@ MIT, as declared in `composer.json`. (No separate `LICENSE` file is present in t
 
 ---
 
-**Tech stack:** PHP 8.2 | Laravel 12 | tymon/jwt-auth | Eloquent ORM | SQLite (default) / MySQL | Vite 7 | Tailwind CSS 4 | PHPUnit 11
+**Tech stack:** PHP 8.2 | Laravel 12 | Laravel Sanctum | Eloquent ORM | SQLite (default) / MySQL | Vite 7 | Tailwind CSS 4 | PHPUnit 11
 **Goal:** A JSON banking API — typed accounts, co-owners and guardians, limit-checked deposits, withdrawals and transfers — over a service-layer domain with typed exceptions.

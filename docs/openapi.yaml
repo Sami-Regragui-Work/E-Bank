@@ -1,0 +1,536 @@
+openapi: 3.0.3
+info:
+  title: E-Bank API
+  version: 1.0.0
+  description: >-
+    E-Banking REST API (Laravel Sanctum bearer tokens). Errors are JSON
+    {message, error_code} for domain errors and {message, errors} for 422 validation.
+servers:
+  - url: http://localhost:8000/api
+components:
+  securitySchemes:
+    sanctum:
+      type: http
+      scheme: bearer
+      description: Laravel Sanctum personal access token
+  responses:
+    Unauthorized:
+      description: Unauthenticated (401)
+    Forbidden:
+      description: Forbidden (403)
+    NotFound:
+      description: Not found (404)
+    Unprocessable:
+      description: Validation or business rule rejected (422)
+paths:
+  /auth/register:
+    post:
+      summary: "Register and receive a Sanctum token"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username: {type: string}
+                first_name: {type: string}
+                last_name: {type: string}
+                email: {type: string}
+                password: {type: string}
+                birthdate: {type: string}
+      responses:
+        '201': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /auth/login:
+    post:
+      summary: "Login and receive a Sanctum token"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: {type: string}
+                password: {type: string}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /auth/logout:
+    post:
+      summary: "Revoke the current Sanctum token"
+      security: [{sanctum: []}]
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /profile:
+    get:
+      summary: "Authenticated profile"
+      security: [{sanctum: []}]
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /profile:
+    patch:
+      summary: "Update profile (first_name,last_name,birthdate)"
+      security: [{sanctum: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                first_name: {type: string}
+                last_name: {type: string}
+                birthdate: {type: string}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /profile/password:
+    put:
+      summary: "Change password"
+      security: [{sanctum: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                current_password: {type: string}
+                password: {type: string}
+                password_confirmation: {type: string}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts:
+    get:
+      summary: "List my accounts"
+      security: [{sanctum: []}]
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts:
+    post:
+      summary: "Create account (type CURRENT|SAVINGS|MINOR)"
+      security: [{sanctum: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type: {type: string}
+                guardian_id: {type: integer}
+                minor_user_id: {type: integer}
+      responses:
+        '201': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}:
+    get:
+      summary: "Account detail (members only)"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/balance:
+    get:
+      summary: "Account balance"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/history:
+    get:
+      summary: "Unified history (deposits, withdrawals, transfers)"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/co-owners:
+    post:
+      summary: "Add co-owner"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user_id: {type: integer}
+      responses:
+        '201': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/co-owners/{user}:
+    delete:
+      summary: "Remove co-owner"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+        - name: user
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/convert-minor:
+    post:
+      summary: "Convert minor account to CURRENT"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/request-closure:
+    post:
+      summary: "Consent to closure / conversion"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/deposits:
+    get:
+      summary: "List deposits"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/deposits:
+    post:
+      summary: "Deposit (atomic, daily limit)"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount: {type: number}
+      responses:
+        '201': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/withdrawals:
+    get:
+      summary: "List withdrawals"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/withdrawals:
+    post:
+      summary: "Withdraw (atomic, balance/limit checks)"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount: {type: number}
+      responses:
+        '201': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/transfers:
+    get:
+      summary: "List incoming/outgoing transfers"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /accounts/{account}/transfers:
+    post:
+      summary: "Transfer by receiver_account_id OR beneficiary_id (atomic)"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                receiver_account_id: {type: integer}
+                beneficiary_id: {type: integer}
+                amount: {type: number}
+      responses:
+        '201': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /beneficiaries:
+    get:
+      summary: "List my beneficiaries"
+      security: [{sanctum: []}]
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /beneficiaries:
+    post:
+      summary: "Save a beneficiary"
+      security: [{sanctum: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                rib: {type: string}
+                bank_name: {type: string}
+      responses:
+        '201': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /beneficiaries/{beneficiary}:
+    get:
+      summary: "Beneficiary detail"
+      security: [{sanctum: []}]
+      parameters:
+        - name: beneficiary
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /beneficiaries/{beneficiary}:
+    put:
+      summary: "Update beneficiary"
+      security: [{sanctum: []}]
+      parameters:
+        - name: beneficiary
+          in: path
+          required: true
+          schema: {type: integer}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                rib: {type: string}
+                bank_name: {type: string}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /beneficiaries/{beneficiary}:
+    delete:
+      summary: "Delete beneficiary"
+      security: [{sanctum: []}]
+      parameters:
+        - name: beneficiary
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /admin/accounts:
+    get:
+      summary: "Admin: list all accounts"
+      security: [{sanctum: []}]
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /admin/accounts/{account}/block:
+    post:
+      summary: "Admin: block account"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: {type: string}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /admin/accounts/{account}/unblock:
+    post:
+      summary: "Admin: unblock account"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}
+  /admin/accounts/{account}/close:
+    post:
+      summary: "Admin: close account"
+      security: [{sanctum: []}]
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200': {description: Success}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Unprocessable'}

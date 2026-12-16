@@ -17,11 +17,14 @@ class WithdrawalService
     public function makeWithdrawal(int $accountId, float $amount): Withdrawal
     {
         $withdrawer = Auth::user();
-        $account = Account::forUser($withdrawer)->active()->findOrFail($accountId);
 
-        $this->validateWithdrawal($account, $amount, $withdrawer);
+        return DB::transaction(function () use ($accountId, $amount, $withdrawer) {
+            // Lock the row first, then validate against the locked balance
+            // so concurrent withdrawals cannot both pass the balance check.
+            $account = Account::forUser($withdrawer)->active()
+                ->lockForUpdate()->findOrFail($accountId);
 
-        return DB::transaction(function () use ($account, $amount, $withdrawer) {
+            $this->validateWithdrawal($account, $amount, $withdrawer);
             $withdrawal = Withdrawal::create([
                 'user_id' => $withdrawer->id,
                 'account_id' => $account->id,

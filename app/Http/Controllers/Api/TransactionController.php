@@ -83,16 +83,58 @@ class TransactionController extends Controller
 
         $transfer = $this->transferService->initiateTransfer(
             $account->id,
-            (int) $data['receiver_account_id'],
+            isset($data['receiver_account_id']) ? (int) $data['receiver_account_id'] : null,
             (float) $data['amount'],
+            isset($data['beneficiary_id']) ? (int) $data['beneficiary_id'] : null,
         );
 
         return (new TransferResource($transfer))->response()->setStatusCode(201);
     }
 
+    /**
+     * Unified history: deposits, withdrawals and incoming/outgoing transfers
+     * merged newest-first. Amounts are signed from this account's point of
+     * view (credit positive, debit negative).
+     */
+    public function history(Request $request, Account $account): JsonResponse
+    {
+        $this->ensureMember($request, $account);
+
+        $entries = collect()
+            ->concat($account->deposits()->get()->map(fn ($d) => [
+                'id' => $d->id, 'type' => 'DEPOSIT', 'direction' => 'CREDIT',
+                'amount' => $d->amount, 'status' => 'COMPLETED',
+                'counterparty_account_id' => null,
+                'created_at' => $d->created_at?->toISOString(),
+            ]))
+            ->concat($account->withdrawals()->get()->map(fn ($wd) => [
+                'id' => $wd->id, 'type' => 'WITHDRAWAL', 'direction' => 'DEBIT',
+                'amount' => '-'.$wd->amount, 'status' => 'COMPLETED',
+                'counterparty_account_id' => null,
+                'created_at' => $wd->created_at?->toISOString(),
+            ]))
+            ->concat(\App\Models\Transfer::where('sender_account_id', $account->id)
+                ->orWhere('receiver_account_id', $account->id)->get()
+                ->map(fn ($tr) => [
+                    'id' => $tr->id, 'type' => 'TRANSFER',
+                    'direction' => $tr->sender_account_id === $account->id ? 'DEBIT' : 'CREDIT',
+                    'amount' => $tr->sender_account_id === $account->id ? '-'.$tr->amount : $tr->amount,
+                    'status' => $tr->status,
+                    'counterparty_account_id' => $tr->sender_account_id === $account->id
+                        ? $tr->receiver_account_id : $tr->sender_account_id,
+                    'created_at' => $tr->created_at?->toISOString(),
+                ]))
+            // Newest first; type breaks same-second ties deterministically.
+            ->sortByDesc(fn ($e) => [$e['created_at'], match ($e['type']) {
+                'TRANSFER' => 3, 'WITHDRAWAL' => 2, default => 1,
+            }])->values();
+
+        return response()->json(['data' => $entries]);
+    }
+
     private function ensureMember(Request $request, Account $account): void
     {
-        if (!$account->users()->where('user_id', $request->user('api')->id)->exists()) {
+        if (!$account->users()->where('user_id', $request->user()->id)->exists()) {
             throw new UnauthorizedAccountAccessException();
         }
     }

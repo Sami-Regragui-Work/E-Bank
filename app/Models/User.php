@@ -6,12 +6,12 @@ use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
-use Tymon\JWTAuth\Contracts\JWTSubject;
+use Laravel\Sanctum\HasApiTokens;
 
-class User extends Authenticatable implements JWTSubject
+class User extends Authenticatable
 {
     /** @use HasFactory<UserFactory> */
-    use HasFactory, Notifiable;
+    use HasApiTokens, HasFactory, Notifiable;
 
     /**
      * The attributes that are mass assignable.
@@ -55,21 +55,15 @@ class User extends Authenticatable implements JWTSubject
         ];
     }
 
-    // JWT getters
-    public function getJWTIdentifier()
-    {
-        return $this->getKey();
-    }
-    public function getJWTCustomClaims(): array
-    {
-        return [];
-    }
-
     // Relations
     public function accounts()
     {
         return $this->belongsToMany(Account::class, 'account_users')->using(AccountUser::class)
             ->withPivot('role_id', 'accept_closure')->withTimestamps();
+    }
+    public function beneficiaries()
+    {
+        return $this->hasMany(Beneficiary::class);
     }
     public function blockedAccountActions()
     {
