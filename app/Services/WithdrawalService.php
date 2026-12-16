@@ -60,7 +60,7 @@ class WithdrawalService
             ->whereMonth('created_at', today()->month)
             ->count();
 
-        $monthlyLimit = $account->type->default_monthly_withdrawal_limit;
+        $monthlyLimit = $account->monthly_withdrawal_limit;
         if ($monthlyLimit > 0 && $monthlyWithdrawals >= $monthlyLimit) {
             throw new MonthlyWithdrawalLimitException();
         }

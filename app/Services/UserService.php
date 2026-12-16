@@ -28,11 +28,17 @@ class UserService
          */
         $user = Auth::user();
 
-        $user->update([
+        $attributes = [
             'first_name' => $firstName,
             'last_name' => $lastName,
-            'birthdate' => $birthdate,
-        ]);
+        ];
+
+        // Omitting the birthdate must not erase the stored one.
+        if ($birthdate !== null) {
+            $attributes['birthdate'] = $birthdate;
+        }
+
+        $user->update($attributes);
 
         return $user->fresh();
     }

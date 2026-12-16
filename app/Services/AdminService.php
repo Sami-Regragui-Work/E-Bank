@@ -2,12 +2,19 @@
 
 namespace App\Services;
 
-use App\Exceptions\Account\{NonZeroBalanceException, PendingClosureConsentException, AccountNotActiveException, AccountNotBlockedException};
-use App\Models\{Account, BlockedAccount, Role};
+use App\Exceptions\Account\{AccountClosedException, NonZeroBalanceException, PendingClosureConsentException, AccountNotActiveException, AccountNotBlockedException};
+use App\Models\{Account, AccountUser, BlockedAccount, Role};
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 
 class AdminService
 {
+    /** Every account, for the admin listing endpoint. */
+    public function listAccounts(): Collection
+    {
+        return Account::with('type')->orderBy('id')->get();
+    }
+
     public function blockAccount(Account $account, string $reason): BlockedAccount
     {
         if (!$account->isActive()) {
@@ -19,8 +26,13 @@ class AdminService
 
             return BlockedAccount::updateOrCreate(
                 ['account_id' => $account->id],
-                ['admin_id' => auth('api')->id(), 'reason' => $reason, 'fee_failed' => false]
-            );
+                [
+                    'admin_id' => auth('api')->id(),
+                    'blocked_at' => now(),
+                    'reason' => $reason,
+                    'fee_failed' => false,
+                ]
+            )->fresh(['account.type']);
         });
     }
 
@@ -34,18 +46,24 @@ class AdminService
             $account->update(['status' => Account::STATUS_ACTIVE]);
             $account->blockedAccount()->delete();
 
-            return $account->fresh();
+            return $account->fresh(['type', 'users']);
         });
     }
 
     public function closeAccount(Account $account): Account
     {
-        if ($account->balance != 0) {
+        if ($account->isClosed()) {
+            throw new AccountClosedException();
+        }
+
+        if ((float) $account->balance !== 0.0) {
             throw new NonZeroBalanceException();
         }
 
-        $owners = $account->users()->whereHas('role', fn($q) => $q->where('name', Role::OWNER))->get();
-        $pendingCount = $owners->where('pivot.accept_closure', false)->count();
+        $pendingCount = AccountUser::where('account_id', $account->id)
+            ->whereHas('role', fn($q) => $q->where('name', Role::OWNER))
+            ->where('accept_closure', false)
+            ->count();
 
         if ($pendingCount > 0) {
             throw new PendingClosureConsentException();
@@ -53,7 +71,7 @@ class AdminService
 
         return DB::transaction(function () use ($account) {
             $account->update(['status' => Account::STATUS_CLOSED]);
-            return $account->fresh();
+            return $account->fresh(['type', 'users']);
         });
     }
 }

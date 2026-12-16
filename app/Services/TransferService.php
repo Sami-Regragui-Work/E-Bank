@@ -68,7 +68,7 @@ class TransferService
             ->where('status', Transfer::STATUS_COMPLETED)
             ->count();
 
-        $monthlyLimit = $fromAccount->type->default_monthly_withdrawal_limit;
+        $monthlyLimit = $fromAccount->monthly_withdrawal_limit;
         if ($monthlyLimit > 0 && $monthlyWithdrawals >= $monthlyLimit) {
             throw new MonthlyWithdrawalLimitException();
         }

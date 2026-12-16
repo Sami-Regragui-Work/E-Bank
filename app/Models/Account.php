@@ -38,7 +38,8 @@ class Account extends Model
     }
     public function users()
     {
-        return $this->belongsToMany(User::class, 'account_users')->using(AccountUser::class)->withTimestamps();
+        return $this->belongsToMany(User::class, 'account_users')->using(AccountUser::class)
+            ->withPivot('role_id', 'accept_closure')->withTimestamps();
     }
     public function blockedAccount()
     {

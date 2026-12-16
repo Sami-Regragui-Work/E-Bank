@@ -68,7 +68,8 @@ class User extends Authenticatable implements JWTSubject
     // Relations
     public function accounts()
     {
-        return $this->belongsToMany(Account::class, 'account_users')->using(AccountUser::class)->withTimestamps();
+        return $this->belongsToMany(Account::class, 'account_users')->using(AccountUser::class)
+            ->withPivot('role_id', 'accept_closure')->withTimestamps();
     }
     public function blockedAccountActions()
     {
@@ -94,7 +95,7 @@ class User extends Authenticatable implements JWTSubject
     // Age Helpers
     public function age(): int
     {
-        return $this->birthdate->age ?? 0;
+        return $this->birthdate?->age ?? 0;
     }
 
     public function isMinor(): bool

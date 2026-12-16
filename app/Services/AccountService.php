@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Exceptions\Account\{MinorCannotCreateException, UnauthorizedAccountAccessException};
 use App\Models\{Account, AccountUser, Role, Type, User};
 use App\Repositories\AccountUserRepository;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\{Auth, DB};
 
 class AccountService
@@ -14,7 +15,19 @@ class AccountService
         Auth::shouldUse('api');
     }
 
-    public function createAccount(string $typeName, ?int $guardianId = null): Account
+    /** Accounts the authenticated user belongs to (any role). */
+    public function listAccounts(): Collection
+    {
+        return Auth::user()->accounts()->with('type')->orderBy('accounts.id')->get();
+    }
+
+    /** One account the authenticated user belongs to, or 404. */
+    public function getAccount(int $accountId): Account
+    {
+        return Account::forUser(Auth::user())->with(['type', 'users'])->findOrFail($accountId);
+    }
+
+    public function createAccount(string $typeName, ?int $guardianId = null, ?int $minorUserId = null): Account
     {
         /**
          * @var User $owner
@@ -31,7 +44,26 @@ class AccountService
             throw new MinorCannotCreateException();
         }
 
-        return DB::transaction(function () use ($owner, $type, $guardianId) {
+        // Resolve and validate the other members before writing anything,
+        // so a rejected guardian/minor never leaves a half-created account.
+        $guardian = null;
+        $minor = null;
+
+        if ($type->isMinor()) {
+            $guardian = User::findOrFail($guardianId);
+            if ($guardian->isMinor() || $guardian->id === $owner->id) {
+                throw new MinorCannotCreateException();
+            }
+
+            if ($minorUserId !== null) {
+                $minor = User::findOrFail($minorUserId);
+                if (!$minor->isMinor() || $minor->id === $owner->id || $minor->id === $guardian->id) {
+                    throw new MinorCannotCreateException();
+                }
+            }
+        }
+
+        return DB::transaction(function () use ($owner, $type, $guardian, $minor) {
             $account = Account::create([
                 'RIB' => $this->generateRIB(),
                 'type_id' => $type->id,
@@ -40,17 +72,17 @@ class AccountService
                 'balance' => 0.00,
             ]);
 
-            $account->users()->attach($owner, ['role_id' => Role::OWNER]);
+            $account->users()->attach($owner->id, ['role_id' => $this->roleId(Role::OWNER)]);
 
-            if ($type->isMinor() && $guardianId) {
-                $guardian = User::findOrFail($guardianId);
-                if ($guardian->isMinor()) {
-                    throw new MinorCannotCreateException();
-                }
-                $account->users()->attach($guardian, ['role_id' => Role::GUARDIAN]);
+            if ($guardian !== null) {
+                $account->users()->attach($guardian->id, ['role_id' => $this->roleId(Role::GUARDIAN)]);
             }
 
-            return $account->fresh(['type', 'users.role']);
+            if ($minor !== null) {
+                $account->users()->attach($minor->id, ['role_id' => $this->roleId(Role::MINOR)]);
+            }
+
+            return $account->fresh(['type', 'users']);
         });
     }
 
@@ -59,9 +91,12 @@ class AccountService
         $this->validateCoOwnerAddition($account, $userId);
 
         $user = User::findOrFail($userId);
-        $account->users()->attach($user, ['role_id' => Role::OWNER]);
+        $account->users()->attach($user->id, ['role_id' => $this->roleId(Role::OWNER)]);
 
-        return $account->users()->where('user_id', $userId)->first();
+        return AccountUser::with(['user', 'role'])
+            ->where('account_id', $account->id)
+            ->where('user_id', $userId)
+            ->firstOrFail();
     }
 
     public function removeCoOwner(Account $account, int $userId): Account
@@ -69,27 +104,43 @@ class AccountService
         $this->validateCoOwnerRemoval($account, $userId);
 
         $account->users()->detach($userId);
-        return $account->fresh(['users.role']);
+        return $account->fresh(['type', 'users']);
     }
 
     public function convertMinorToCurrent(Account $account): Account
     {
-        $this->validateMinorConversion($account);
+        $minorUser = $this->validateMinorConversion($account);
 
-        $account->update(['type_id' => Type::CURRENT]);
-        return $account->fresh(['type', 'users.role']);
+        return DB::transaction(function () use ($account, $minorUser) {
+            $account->update([
+                'type_id' => Type::where('name', Type::CURRENT)->firstOrFail()->id,
+            ]);
+
+            // The now-adult minor becomes an owner of the converted account.
+            $account->users()->updateExistingPivot($minorUser->id, [
+                'role_id' => $this->roleId(Role::OWNER),
+            ]);
+
+            return $account->fresh(['type', 'users']);
+        });
     }
 
-    public function requestClosure(Account $account): void
+    public function requestClosure(Account $account): Account
     {
         $user = Auth::user();
         $this->validateClosureRequest($account, $user);
 
         $account->users()->updateExistingPivot($user->id, ['accept_closure' => true]);
+
+        return $account->fresh(['type', 'users']);
     }
 
     private function validateCoOwnerAddition(Account $account, int $userId): void
     {
+        if (!$this->accountUserRepo->isOwner(Auth::user(), $account)) {
+            throw new UnauthorizedAccountAccessException();
+        }
+
         if ($account->type->isMinor()) {
             throw new UnauthorizedAccountAccessException();
         }
@@ -105,47 +156,82 @@ class AccountService
 
     private function validateCoOwnerRemoval(Account $account, int $userId): void
     {
-        if ($account->users()->whereHas('role', fn($q) => $q->where('name', Role::OWNER))->count() <= 1) {
+        if (!$this->accountUserRepo->isOwner(Auth::user(), $account)) {
+            throw new UnauthorizedAccountAccessException();
+        }
+
+        $target = User::findOrFail($userId);
+        if (!$this->accountUserRepo->isOwner($target, $account)) {
+            throw new UnauthorizedAccountAccessException();
+        }
+
+        $ownerCount = AccountUser::where('account_id', $account->id)
+            ->whereHas('role', fn($q) => $q->where('name', Role::OWNER))
+            ->count();
+        if ($ownerCount <= 1) {
             throw new UnauthorizedAccountAccessException();
         }
     }
 
-    private function validateMinorConversion(Account $account): void
+    private function validateMinorConversion(Account $account): User
     {
         if (!$account->type->isMinor()) {
             throw new UnauthorizedAccountAccessException();
         }
 
-        $minorUser = $account->users()->whereHas('role', fn($q) => $q->where('name', Role::MINOR))->first();
-        if (!$minorUser || $minorUser->age < 18) {
+        $caller = Auth::user();
+        if (!$this->accountUserRepo->isOwner($caller, $account)
+            && !$this->accountUserRepo->isGuardian($caller, $account)) {
             throw new UnauthorizedAccountAccessException();
         }
 
-        $guardian = $account->users()->whereHas('role', fn($q) => $q->where('name', Role::GUARDIAN))->first();
-        if (!$guardian->pivot->accept_closure) {
+        $minorMembership = AccountUser::with('user')
+            ->where('account_id', $account->id)
+            ->whereHas('role', fn($q) => $q->where('name', Role::MINOR))
+            ->first();
+        $minorUser = $minorMembership?->user;
+        if (!$minorUser || $minorUser->age() < 18) {
             throw new UnauthorizedAccountAccessException();
         }
+
+        $guardianMembership = AccountUser::where('account_id', $account->id)
+            ->whereHas('role', fn($q) => $q->where('name', Role::GUARDIAN))
+            ->first();
+        if (!$guardianMembership || !$guardianMembership->accept_closure) {
+            throw new UnauthorizedAccountAccessException();
+        }
+
+        return $minorUser;
     }
 
     private function validateClosureRequest(Account $account, User $user): void
     {
-        if (!$this->accountUserRepo->isOwner($user, $account)) {
+        // Owners consent to closure; a guardian's consent flag is also what
+        // convertMinorToCurrent() checks, so guardians may set theirs too.
+        if (!$this->accountUserRepo->isOwner($user, $account)
+            && !$this->accountUserRepo->isGuardian($user, $account)) {
             throw new UnauthorizedAccountAccessException();
         }
 
         $accountUser = $account->users()->where('user_id', $user->id)->first();
-        if ($accountUser->pivot->accept_closure) {
+        if (!$accountUser || $accountUser->pivot->accept_closure) {
             throw new UnauthorizedAccountAccessException();
         }
+    }
+
+    /** Roles are referenced by name in code; the pivot stores the numeric id. */
+    private function roleId(string $roleName): int
+    {
+        return Role::where('name', $roleName)->firstOrFail()->id;
     }
 
     private function generateRIB(): string
     {
         $bankCode = '170';
         do {
-            $agencyCode = str_pad(rand(1, 999), 3, '0', STR_PAD_LEFT);
-            $accountNumber = str_pad(rand(1, 9999999999999999), 16, '0', STR_PAD_LEFT);
-            $key = str_pad(rand(1, 99), 2, '0', STR_PAD_LEFT);
+            $agencyCode = str_pad((string) random_int(1, 999), 3, '0', STR_PAD_LEFT);
+            $accountNumber = str_pad((string) random_int(1, 9999999999999999), 16, '0', STR_PAD_LEFT);
+            $key = str_pad((string) random_int(1, 99), 2, '0', STR_PAD_LEFT);
             $rib = "{$bankCode}{$agencyCode}{$accountNumber}{$key}";
         } while (Account::where('RIB', $rib)->exists());
 

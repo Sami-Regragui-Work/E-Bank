@@ -6,9 +6,13 @@ use Illuminate\Database\Eloquent\Model;
 
 class BlockedAccount extends Model
 {
-    public $timestamps = false;
+    // The table has blocked_at only; let Eloquent fill it on insert.
+    public const CREATED_AT = 'blocked_at';
+    public const UPDATED_AT = null;
     public $incrementing = false;
-    protected $primaryKey = ['account_id'];
+    // Single-column primary key: Eloquent expects the column name as a
+    // string here; an array breaks fresh()/key lookups with a TypeError.
+    protected $primaryKey = 'account_id';
     protected $fillable = [
         'account_id',
         'admin_id',

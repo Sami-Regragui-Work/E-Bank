@@ -6,7 +6,9 @@ use Illuminate\Database\Eloquent\{Model, Builder};
 
 class Transfer extends Model
 {
-    public $timestamps = false;
+    // The table has created_at only; let Eloquent fill it on insert.
+    public const CREATED_AT = 'created_at';
+    public const UPDATED_AT = null;
     protected $fillable = [
         'sender_id',
         'sender_account_id',

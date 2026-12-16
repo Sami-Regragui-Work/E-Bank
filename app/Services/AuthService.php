@@ -51,7 +51,8 @@ class AuthService
         $token = Auth::refresh();
         return [
             'token' => $token,
-            'token_type' => 'bearer'
+            'token_type' => 'bearer',
+            'expires_in' => $this->expiresIn(),
         ];
     }
 
@@ -60,12 +61,21 @@ class AuthService
         Auth::logout();
     }
 
+    /** Token lifetime in seconds (config/jwt.php ttl is in minutes). */
+    private function expiresIn(): ?int
+    {
+        $ttl = config('jwt.ttl');
+
+        return $ttl === null ? null : (int) $ttl * 60;
+    }
+
     private function getAuthResponse(string $token, User $user): array
     {
         return [
             'user' => $user,
             'token' => $token,
             'token_type' => 'bearer',
+            'expires_in' => $this->expiresIn(),
         ];
     }
 }
